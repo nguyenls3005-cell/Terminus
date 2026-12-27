@@ -1,4 +1,4 @@
-name: Xcode - Build and Analyze
+name: Build Terminus Unsigned IPA
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    name: Build and analyse default scheme using xcodebuild command
+    name: Build Terminus IPA
     runs-on: xcode-27
 
     steps:
@@ -17,44 +17,22 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Set Default Scheme
-        id: set_scheme
         run: |
-          scheme_list=$(xcodebuild -list -json | tr -d "\n")
-          default=$(echo "$scheme_list" | ruby -e "require 'json'; puts JSON.parse(STDIN.gets)['project']['targets'][0]")
+          set -eo pipefail
+          scheme_list=$(xcodebuild -list -json 2>/dev/null | tr -d "\n" || true)
+          default=$(echo "$scheme_list" | ruby -e "require 'json'; d=JSON.parse(STDIN.read); puts (d.dig('project','targets',0) || d.dig('workspace','schemes',0) || 'Terminus')" 2>/dev/null || echo "Terminus")
           echo "$default" > default
           echo "Using default scheme: $default"
 
-      - name: Build and Analyze (iOS Simulator)
-        env:
-          scheme: default
+      - name: Build for iOS Device (no codesign)
         run: |
-          if [ "$scheme" = "default" ]; then scheme=$(cat default); fi
-
-          if ls -A | grep -i '\.xcworkspace$' >/dev/null 2>&1; then
-            filetype_parameter="workspace"
-            file_to_build=$(ls -A | grep -i '\.xcworkspace$' | head -n1)
-          else
-            filetype_parameter="project"
-            file_to_build=$(ls -A | grep -i '\.xcodeproj$' | head -n1)
-          fi
-
-          file_to_build=$(echo "$file_to_build" | awk '{$1=$1;print}')
+          set -eo pipefail
+          scheme=$(cat default)
           echo "Scheme: $scheme"
-          echo "File: $file_to_build ($filetype_parameter)"
-
-          xcodebuild clean build analyze \
-            -scheme "$scheme" \
-            -"$filetype_parameter" "$file_to_build" \
-            -destination "generic/platform=iOS Simulator" \
-            CODE_SIGNING_ALLOWED=NO \
-            | xcpretty && exit ${PIPESTATUS[0]}
-
-      - name: Build and Analyze (iOS Device, no codesign)
-        if: failure()
-        env:
-          scheme: default
-        run: |
-          if [ "$scheme" = "default" ]; then scheme=$(cat default); fi
+          if [ -z "$scheme" ]; then
+            echo "ERROR: Could not determine scheme"
+            exit 1
+          fi
 
           if ls -A | grep -i '\.xcworkspace$' >/dev/null 2>&1; then
             filetype_parameter="workspace"
@@ -64,14 +42,49 @@ jobs:
             file_to_build=$(ls -A | grep -i '\.xcodeproj$' | head -n1)
           fi
 
+          if [ -z "$file_to_build" ]; then
+            echo "ERROR: Could not find .xcodeproj or .xcworkspace"
+            exit 1
+          fi
+
           file_to_build=$(echo "$file_to_build" | awk '{$1=$1;print}')
+          echo "File: $file_to_build ($filetype_parameter)"
 
           xcodebuild clean build \
             -scheme "$scheme" \
             -"$filetype_parameter" "$file_to_build" \
+            -configuration Debug \
             -destination "generic/platform=iOS" \
             -sdk iphoneos \
+            ARCHS=arm64e \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            -derivedDataPath ./build \
             | xcpretty && exit ${PIPESTATUS[0]}
+
+      - name: Package IPA
+        run: |
+          set -eo pipefail
+          APP_PATH=$(find ./build/Build/Products -name "*.app" -maxdepth 3 | head -n1)
+          if [ -z "$APP_PATH" ]; then
+            echo "ERROR: .app not found!"
+            find ./build/Build/Products -type d 2>/dev/null || true
+            exit 1
+          fi
+          echo "Found .app: $APP_PATH"
+
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r Terminus.ipa Payload/
+          rm -rf Payload
+
+          echo "IPA created:"
+          ls -lh Terminus.ipa
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Terminus-IPA
+          path: Terminus.ipa
+          retention-days: 7
