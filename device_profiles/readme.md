@@ -6,3 +6,4 @@ table lives in [target_profile.m](../sources/krw/target_profile.m).
 
 Kernel addresses, ANE geometry and build metadata are never transferred
 between profile rows.
+.
