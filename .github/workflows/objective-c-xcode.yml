@@ -1,4 +1,4 @@
-name: Build Terminus Unsigned IPA
+name: Build Demo Unsigned IPA
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 
 jobs:
   build:
-    name: Build Terminus IPA
+    name: Build Demo IPA
     runs-on: xcode-27
 
     steps:
@@ -19,8 +19,22 @@ jobs:
       - name: Set Default Scheme
         run: |
           set -eo pipefail
-          scheme_list=$(xcodebuild -list -json 2>/dev/null | tr -d "\n" || true)
-          default=$(echo "$scheme_list" | ruby -e "require 'json'; d=JSON.parse(STDIN.read); puts (d.dig('project','targets',0) || d.dig('workspace','schemes',0) || 'Terminus')" 2>/dev/null || echo "Terminus")
+          # Ưu tiên tìm Demo.xcodeproj trong thư mục demo/, fallback ra toàn repo
+          if [ -f "demo/Demo.xcodeproj/project.pbxproj" ]; then
+            proj_path="demo/Demo.xcodeproj"
+          else
+            proj_path=$(find . -name "Demo.xcodeproj" -maxdepth 3 -type d | head -n1)
+          fi
+
+          if [ -z "$proj_path" ]; then
+            echo "ERROR: Demo.xcodeproj not found"
+            exit 1
+          fi
+          echo "Project path: $proj_path"
+
+          # Đọc scheme từ project
+          scheme_list=$(xcodebuild -list -json -project "$proj_path" 2>/dev/null | tr -d "\n" || true)
+          default=$(echo "$scheme_list" | ruby -e "require 'json'; d=JSON.parse(STDIN.read); puts (d.dig('project','targets',0) || d.dig('project','schemes',0) || 'Demo')" 2>/dev/null || echo "Demo")
           echo "$default" > default
           echo "Using default scheme: $default"
 
@@ -34,25 +48,17 @@ jobs:
             exit 1
           fi
 
-          if ls -A | grep -i '\.xcworkspace$' >/dev/null 2>&1; then
-            filetype_parameter="workspace"
-            file_to_build=$(ls -A | grep -i '\.xcworkspace$' | head -n1)
+          # Xác định project path (ưu tiên demo/Demo.xcodeproj)
+          if [ -f "demo/Demo.xcodeproj/project.pbxproj" ]; then
+            proj_path="demo/Demo.xcodeproj"
           else
-            filetype_parameter="project"
-            file_to_build=$(ls -A | grep -i '\.xcodeproj$' | head -n1)
+            proj_path=$(find . -name "Demo.xcodeproj" -maxdepth 3 -type d | head -n1)
           fi
-
-          if [ -z "$file_to_build" ]; then
-            echo "ERROR: Could not find .xcodeproj or .xcworkspace"
-            exit 1
-          fi
-
-          file_to_build=$(echo "$file_to_build" | awk '{$1=$1;print}')
-          echo "File: $file_to_build ($filetype_parameter)"
+          echo "Project: $proj_path"
 
           xcodebuild clean build \
+            -project "$proj_path" \
             -scheme "$scheme" \
-            -"$filetype_parameter" "$file_to_build" \
             -configuration Debug \
             -destination "generic/platform=iOS" \
             -sdk iphoneos \
@@ -76,15 +82,15 @@ jobs:
 
           mkdir -p Payload
           cp -R "$APP_PATH" Payload/
-          zip -r Terminus.ipa Payload/
+          zip -r Demo.ipa Payload/
           rm -rf Payload
 
           echo "IPA created:"
-          ls -lh Terminus.ipa
+          ls -lh Demo.ipa
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Terminus-IPA
-          path: Terminus.ipa
+          name: Demo-IPA
+          path: Demo.ipa
           retention-days: 7
